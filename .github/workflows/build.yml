@@ -1,0 +1,79 @@
+name: Build SIRAT APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the project
+        run: |
+          if [ -f SIRAT-project.zip ]; then
+            rm -rf _src && mkdir _src && unzip -q -o SIRAT-project.zip -d _src
+          fi
+          if [ -f _src/SIRAT/settings.gradle.kts ]; then D=_src/SIRAT
+          elif [ -f settings.gradle.kts ]; then D=.
+          elif [ -f SIRAT/settings.gradle.kts ]; then D=SIRAT
+          else
+            echo "::error::SIRAT-project.zip not found. Upload SIRAT-project.zip to the repository main page, then run again."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$D" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # GitHub ubuntu-latest runners already include the Android SDK.
+      # Do not run android-actions/setup-android@v3: it fails while looking
+      # for the removed SDK package named "tools".
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sirat.p12"
+            echo "SIRAT_KEYSTORE=$RUNNER_TEMP/sirat.p12" >> "$GITHUB_ENV"
+            echo "SIRAT_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIRAT_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "APK_NAME=SIRAT.apk" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Signing secrets are missing. Building with a TEMPORARY key - this APK cannot be updated later."
+            echo "APK_NAME=SIRAT-TEMPORARY-KEY.apk" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
+        run: |
+          cd "$PROJECT_DIR"
+          gradle --no-daemon --stacktrace assembleRelease
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/dist/$APK_NAME"
+          ls -la "$GITHUB_WORKSPACE/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SIRAT-apk
+          path: dist/*.apk
+
+      - name: Publish APK as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: SIRAT build ${{ github.run_number }}
+          body: "Download the APK below and install it on your phone."
+          files: dist/*.apk
